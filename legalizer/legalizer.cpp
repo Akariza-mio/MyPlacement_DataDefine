@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <vector>
 
 using namespace std;
@@ -44,10 +45,21 @@ vector<FreeIvl> computeFreeIvls(const SiteRow &r, const vector<Module *> &terms)
     return out;
 }
 
-//把 x 吸附到行的 site 网格上: x' = start + round((x-start)/step)*step
-inline double snapToGrid(double x, double start, double step)
+//在缝隙 [gap0, gap1] 内求与 site 网格对齐、且距目标 tx 最近的可行左端点。
+//直接算出可行格点序号区间 [kLo, kHi]，避免"吸附后只 ±1 格修正"带来的错位。
+bool nearestAlignedX(double gap0, double gap1, double width, double tx,
+                     double startX, double step, double &outX)
 {
-    return start + floor((x - start) / step + 0.5) * step;
+    if (gap1 - gap0 < width - EPS) return false;
+    const double kLo = std::ceil((gap0 - startX) / step - 1e-9);
+    const double kHi = std::floor((gap1 - width - startX) / step + 1e-9);
+    if (kLo > kHi) return false;
+    double k = std::floor((tx - startX) / step + 0.5);
+    k = std::max(kLo, std::min(kHi, k));
+    const double cand = startX + k * step;
+    if (cand < gap0 - EPS || cand + width > gap1 + EPS) return false;
+    outX = cand;
+    return true;
 }
 
 //在该行找距 tx 最近的可行位置; pv 为该行已放置单元(x 有序)
@@ -57,6 +69,8 @@ bool bestSlot(const SiteRow &row, const vector<FreeIvl> &fiv, const vector<Modul
               double width, double tx, double &outX)
 {
     double best = 1e30, bx = 0;
+    const double startX = (double)row.start.x;
+    const double step = row.step;
     for (const FreeIvl &iv : fiv)
     {
         if (iv.x1 - iv.x0 < width - EPS) continue;
@@ -68,36 +82,21 @@ bool bestSlot(const SiteRow &row, const vector<FreeIvl> &fiv, const vector<Modul
         double prevEnd = iv.x0;
         for (auto it = b; it != e; ++it)
         {
-            double gap0 = prevEnd, gap1 = (*it)->ll.x;
-            if (gap1 - gap0 >= width - EPS)
+            double cand;
+            if (nearestAlignedX(prevEnd, (double)(*it)->ll.x, width, tx, startX, step, cand))
             {
-                double cand = min(max(tx, gap0), gap1 - width);
-                cand = snapToGrid(cand, row.start.x, row.step); //site 对齐
-                if (cand < gap0 - EPS) cand += row.step;        //吸附越出左界则右移一格
-                if (cand + width > gap1 + EPS) cand -= row.step; //越出右界则左移一格
-                if (cand >= gap0 - EPS && cand + width <= gap1 + EPS &&
-                    fabs(cand - tx) < best)
-                {
-                    best = fabs(cand - tx);
-                    bx = cand;
-                }
+                const double d = fabs(cand - tx);
+                if (d < best) { best = d; bx = cand; }
             }
             prevEnd = (double)(*it)->ll.x + (*it)->width;
             //缝隙左端已越过目标且已有候选, 更远的缝隙只会更差
-            if (gap0 > tx + best + EPS && best < 1e30) break;
+            if (prevEnd > tx + best + EPS && best < 1e30) break;
         }
-        if (iv.x1 - prevEnd >= width - EPS) //尾缝隙
+        double cand;
+        if (nearestAlignedX(prevEnd, iv.x1, width, tx, startX, step, cand))
         {
-            double cand = min(max(tx, prevEnd), iv.x1 - width);
-            cand = snapToGrid(cand, row.start.x, row.step);
-            if (cand < prevEnd - EPS) cand += row.step;
-            if (cand + width > iv.x1 + EPS) cand -= row.step;
-            if (cand >= prevEnd - EPS && cand + width <= iv.x1 + EPS &&
-                fabs(cand - tx) < best)
-            {
-                best = fabs(cand - tx);
-                bx = cand;
-            }
+            const double d = fabs(cand - tx);
+            if (d < best) { best = d; bx = cand; }
         }
     }
     if (best < 1e30) { outX = bx; return true; }
@@ -109,15 +108,33 @@ bool bestSlot(const SiteRow &row, const vector<FreeIvl> &fiv, const vector<Modul
 Legalizer::Stats Legalizer::legalize(PlaceData *db, bool verbose)
 {
     Stats S;
-    if (db->SiteRows.empty())
-    {
-        cerr << "[Legalizer] 无 SiteRows" << endl;
-        return S;
-    }
+    if (!db || db->SiteRows.empty())
+        throw std::invalid_argument("[Legalizer] 无 SiteRows，无法合法化");
+
     const size_t NR = db->SiteRows.size();
-    const double rowH = db->SiteRows[0].height;
-    const double y0 = db->SiteRows[0].start.y;
+    // 行搜索按 SiteRows 的存储顺序上下扩展，要求其按底边 y 递增排列。
+    for (size_t i = 1; i < NR; ++i)
+        if ((double)db->SiteRows[i].start.y < (double)db->SiteRows[i - 1].start.y)
+            throw std::invalid_argument("[Legalizer] SiteRows 必须按底边 y 递增排列");
+    const double rowH = db->SiteRows[0].height;   // 仅用于溢出堆放区
     const double rowW = db->SiteRows[0].end.x - db->SiteRows[0].start.x;
+
+    // 用二分按实际底边 y 定位起始行，不再假设所有行等高、等间距。
+    auto nearestRow = [&](double ty) -> int
+    {
+        size_t lo = 0, hi = NR;
+        while (lo < hi)
+        {
+            const size_t mid = lo + (hi - lo) / 2;
+            if ((double)db->SiteRows[mid].start.y < ty) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == 0) return 0;
+        if (lo >= NR) return (int)NR - 1;
+        const double up = (double)db->SiteRows[lo].start.y;
+        const double dn = (double)db->SiteRows[lo - 1].start.y;
+        return (fabs(up - ty) < fabs(ty - dn)) ? (int)lo : (int)lo - 1;
+    };
 
     //---- 1. 每行自由区间 ----
     vector<vector<FreeIvl>> freeI(NR);
@@ -144,8 +161,7 @@ Legalizer::Stats Legalizer::legalize(PlaceData *db, bool verbose)
     for (Module *m : cells)
     {
         const double tx = m->ll.x, ty = m->ll.y;
-        int r0 = (int)llround((ty - y0) / rowH);
-        r0 = max(0, min((int)NR - 1, r0));
+        const int r0 = nearestRow(ty);
 
         double bestCost = 1e30;
         int bestRow = -1;
@@ -188,12 +204,10 @@ Legalizer::Stats Legalizer::legalize(PlaceData *db, bool verbose)
 
         if (bestRow >= 0)
         {
-            double dx = bestX - tx;
-            double dy = (double)db->SiteRows[bestRow].start.y - ty;
-            m->ll.x = (float)bestX;
-            m->ll.y = db->SiteRows[bestRow].start.y;
-            m->center.x = m->ll.x + m->width / 2.0f;
-            m->center.y = m->ll.y + m->height / 2.0f;
+            const double dx = bestX - tx;
+            const double dy = (double)db->SiteRows[bestRow].start.y - ty;
+            // 统一写坐标入口：ll 与 center 同步，主线随后可直接用 center 导出 .pl。
+            m->setLL(bestX, (double)db->SiteRows[bestRow].start.y);
             //二分插入保持该行有序
             auto &pv = placed[bestRow];
             auto it = upper_bound(pv.begin(), pv.end(), bestX,
@@ -207,11 +221,9 @@ Legalizer::Stats Legalizer::legalize(PlaceData *db, bool verbose)
         else
         {
             //溢出: 堆放在核心区上方
-            m->ll.x = (float)(minX + (double)(overCol % 40) * (rowW / 40.0));
-            m->ll.y = (float)(maxY + 100.0 + (double)overRow * rowH);
+            m->setLL(minX + (double)(overCol % 40) * (rowW / 40.0),
+                     maxY + 100.0 + (double)overRow * rowH);
             if (++overCol % 40 == 0) overRow++;
-            m->center.x = m->ll.x + m->width / 2.0f;
-            m->center.y = m->ll.y + m->height / 2.0f;
             S.overflow++;
         }
     }
