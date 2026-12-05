@@ -8,6 +8,9 @@
 #include "initial_place_io.h"
 #include "placement_report.h"
 #include "GlobalPlacement.h"
+#include "legalcheck.h"
+#include "legalizer.h"
+#include "plot.h"
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -34,6 +37,10 @@ namespace {
         fs::path output;
         fs::path report;
         fs::path groups;
+        bool legalize = false;
+        fs::path plot;
+        fs::path violations;
+        fs::path gds;
     };
 
     struct ParserLogCapture {
@@ -80,12 +87,15 @@ namespace {
     void usage(std::ostream& out) {
         out << "Usage: myplace --input-dir DIR --benchmark NAME --output FILE\n"
             "               [--method random|cluster|quadratic|global] [--seed UINT] [--report FILE]\n"
-            "               [--groups FILE]\n\n"
+            "               [--groups FILE] [--legalize] [--plot FILE] [--violations FILE] [--gds FILE]\n\n"
             "Reads NAME.nodes/.pl/.scl/.nets, keeps fixed modules unchanged,\n"
-            "and writes an initial placement. Overlaps are allowed.\n"
+            "and writes a placement. Overlaps are allowed unless --legalize is used.\n"
             "Defaults: method random, seed 42, report FILE.report.json.\n"
             "Quadratic placement starts at the core center and ignores the seed.\n"
             "--groups saves a cluster-membership CSV and requires --method cluster.\n"
+            "--legalize runs LegalChecker -> Tetris legalizer -> LegalChecker.\n"
+            "--violations writes the pre-legalization violation view and requires --legalize.\n"
+            "--plot / --gds write a BMP / GDSII view of the final placement.\n"
             "Only orientation N is supported in this stage.\n";
     }
 
@@ -94,8 +104,15 @@ namespace {
         std::set<std::string> seen;
         for (std::size_t i = 1; i < arguments.size(); ++i) {
             const std::string& key = arguments[i];
+            // --legalize 是无值开关，单独处理。
+            if (key == "--legalize") {
+                if (!seen.insert(key).second) throw std::invalid_argument("Repeated option: " + key);
+                options.legalize = true;
+                continue;
+            }
             if (key != "--input-dir" && key != "--benchmark" && key != "--method"
-                && key != "--seed" && key != "--output" && key != "--report" && key != "--groups")
+                && key != "--seed" && key != "--output" && key != "--report" && key != "--groups"
+                && key != "--plot" && key != "--violations" && key != "--gds")
                 throw std::invalid_argument("Unknown option: " + key);
             if (!seen.insert(key).second) throw std::invalid_argument("Repeated option: " + key);
             if (++i == arguments.size()) throw std::invalid_argument("Missing value for " + key);
@@ -107,6 +124,9 @@ namespace {
             else if (key == "--output") options.output = fs::u8path(value);
             else if (key == "--report") options.report = fs::u8path(value);
             else if (key == "--groups") options.groups = fs::u8path(value);
+            else if (key == "--plot") options.plot = fs::u8path(value);
+            else if (key == "--violations") options.violations = fs::u8path(value);
+            else if (key == "--gds") options.gds = fs::u8path(value);
             else {
                 const auto converted = std::from_chars(value.data(), value.data() + value.size(), options.seed);
                 if (converted.ec != std::errc{} || converted.ptr != value.data() + value.size())
@@ -119,6 +139,8 @@ namespace {
             throw std::invalid_argument("Unsupported method: " + options.method + " (use random, cluster, quadratic or global)");
         if (!options.groups.empty() && options.method != "cluster")
             throw std::invalid_argument("--groups requires --method cluster");
+        if (!options.violations.empty() && !options.legalize)
+            throw std::invalid_argument("--violations requires --legalize");
         if (options.report.empty()) options.report = fs::u8path(options.output.u8string() + ".report.json");
         return options;
     }
@@ -142,24 +164,29 @@ namespace {
         return fs::u8path(options.output.u8string() + ".iterations.csv");
     }
 
-    void checkDistinctOutputs(const Options& options) {
-        if (sameFile(options.output, options.report))
-            throw std::invalid_argument("Placement and report must use different output files");
-        if (!options.groups.empty()
-            && (sameFile(options.groups, options.output) || sameFile(options.groups, options.report)))
-            throw std::invalid_argument("Group CSV must use a separate output file");
-        const fs::path iterationLog = globalIterationLogPath(options);
-        if (!iterationLog.empty()
-            && (sameFile(iterationLog, options.output) || sameFile(iterationLog, options.report)
-                || (!options.groups.empty() && sameFile(iterationLog, options.groups))))
-            throw std::invalid_argument("Global iteration log must use a separate output file");
-    }
-
-    void prepareOutput(const Options& options) {
+    // 所有会写入的文件集中列出，便于统一做「互不覆盖 / 不覆盖输入」检查。
+    std::vector<fs::path> allOutputs(const Options& options) {
         std::vector<fs::path> targets{ options.output, options.report };
         if (!options.groups.empty()) targets.push_back(options.groups);
         const fs::path iterationLog = globalIterationLogPath(options);
         if (!iterationLog.empty()) targets.push_back(iterationLog);
+        if (!options.plot.empty()) targets.push_back(options.plot);
+        if (!options.violations.empty()) targets.push_back(options.violations);
+        if (!options.gds.empty()) targets.push_back(options.gds);
+        return targets;
+    }
+
+    void checkDistinctOutputs(const Options& options) {
+        const auto targets = allOutputs(options);
+        for (std::size_t i = 0; i < targets.size(); ++i)
+            for (std::size_t j = i + 1; j < targets.size(); ++j)
+                if (sameFile(targets[i], targets[j]))
+                    throw std::invalid_argument("Output files must be distinct: "
+                        + targets[i].u8string() + " / " + targets[j].u8string());
+    }
+
+    void prepareOutput(const Options& options) {
+        const std::vector<fs::path> targets = allOutputs(options);
 #ifdef _WIN32
         for (const auto& target : targets) {
             for (const auto& component : target.relative_path()) {
@@ -198,10 +225,29 @@ namespace {
         return escaped.str();
     }
 
+    struct LegalizeSummary {
+        bool enabled = false;
+        bool beforeLegal = false;
+        bool afterLegal = false;
+        LegalReport before;
+        LegalReport after;
+        Legalizer::Stats stats;
+    };
+
+    // 主线布局器统一写 center，支线(legalizer / plot / GDS)读 ll。
+    // 在把数据交给支线之前同步一次，保证两种坐标表示始终一致。
+    void syncLowerLeft(PlaceData& db) {
+        for (const std::vector<Module*>* group : {&db.Nodes, &db.Terminals})
+            for (Module* module : *group)
+                if (module) module->syncLLFromCenter();
+    }
+
     void writeReport(const Options& options, const initial_place::LoadedCircuit& circuit,
         const initial_place::PlacementReport& result, double milliseconds,
         const std::vector<QuadraticSolveStats>& quadraticSolves,
-        const GlobalPlacementStats* globalStats) {
+        const GlobalPlacementStats* globalStats,
+        const std::string& parserMessages,
+        const LegalizeSummary* legal) {
         std::ofstream out(options.report);
         if (!out) throw std::runtime_error("Cannot open report: " + options.report.u8string());
         out.imbue(std::locale::classic());
@@ -221,6 +267,7 @@ namespace {
             << ",\n  \"compiler\": \"MSVC\""
 #endif
             << ",\n  \"input_directory\": " << jsonString(fs::absolute(fs::u8path(options.inputDirectory)).u8string())
+            << ",\n  \"parser_messages\": " << jsonString(parserMessages)
             << ",\n  \"output_file\": " << jsonString(fs::absolute(options.output).u8string())
             << ",\n  \"core_bounds\": [" << circuit.region.xmin << ", " << circuit.region.ymin
             << ", " << circuit.region.xmax << ", " << circuit.region.ymax << ']'
@@ -260,7 +307,30 @@ namespace {
                 << ",\n  \"global_iteration_log\": "
                 << jsonString(fs::absolute(globalIterationLogPath(options)).u8string());
         }
-        out << ",\n  \"overlaps_allowed\": true\n}\n";
+        if (legal && legal->enabled) {
+            out << ",\n  \"legalize\": {"
+                << "\n    \"before_legal\": " << (legal->beforeLegal ? "true" : "false")
+                << ",\n    \"after_legal\": " << (legal->afterLegal ? "true" : "false")
+                << ",\n    \"checked\": " << legal->after.checked
+                << ",\n    \"before_off_row\": " << legal->before.offRowCnt
+                << ",\n    \"before_misalign\": " << legal->before.misalignCnt
+                << ",\n    \"before_out_of_row\": " << legal->before.outOfRowCnt
+                << ",\n    \"before_movable_overlap_cells\": " << legal->before.mmOverlapCells
+                << ",\n    \"before_fixed_overlap_cells\": " << legal->before.mfOverlapCells
+                << ",\n    \"after_off_row\": " << legal->after.offRowCnt
+                << ",\n    \"after_misalign\": " << legal->after.misalignCnt
+                << ",\n    \"after_out_of_row\": " << legal->after.outOfRowCnt
+                << ",\n    \"after_movable_overlap_cells\": " << legal->after.mmOverlapCells
+                << ",\n    \"after_fixed_overlap_cells\": " << legal->after.mfOverlapCells
+                << ",\n    \"legalized\": " << legal->stats.legalized
+                << ",\n    \"overflow\": " << legal->stats.overflow
+                << ",\n    \"sum_displacement\": " << legal->stats.sumDisp
+                << ",\n    \"max_displacement\": " << legal->stats.maxDisp
+                << "\n  }";
+        }
+        out << ",\n  \"overlaps_allowed\": "
+            << ((legal && legal->enabled && legal->afterLegal) ? "false" : "true")
+            << "\n}\n";
         out.close();
         if (!out) throw std::runtime_error("Failed to save report: " + options.report.u8string());
     }
@@ -331,17 +401,69 @@ int main(int argc, char** argv) {
         }
         const auto finish = std::chrono::steady_clock::now();
         const double milliseconds = std::chrono::duration<double, std::milli>(finish - start).count();
-        const auto report = initial_place::inspectPlacement(circuit.db, circuit.region, before);
-        if (report.outOfBounds || report.fixedChanged || report.invalidModules) throw std::runtime_error("Placement validation failed; result was not exported");
+
+        // 布局阶段只写 center；交接给支线前同步 ll。
+        syncLowerLeft(circuit.db);
+
+        auto report = initial_place::inspectPlacement(circuit.db, circuit.region, before);
+        if (report.outOfBounds || report.fixedChanged || report.invalidModules)
+            throw std::runtime_error("Placement validation failed; result was not exported");
+
+        LegalizeSummary legal;
+        if (options.legalize) {
+            legal.enabled = true;
+            legal.before = LegalChecker::check(&circuit.db, "before legalize", true);
+            legal.beforeLegal = legal.before.legal();
+            if (!options.violations.empty()) {
+                if (!PlacementVisualizer::plotViolations(&circuit.db, legal.before.mfViolators,
+                        outputFileName(options.violations)))
+                    throw std::runtime_error("Failed to save violations image");
+            }
+            legal.stats = Legalizer::legalize(&circuit.db, true);
+            if (legal.stats.overflow != 0)
+                throw std::runtime_error("Legalization overflow: "
+                    + std::to_string(legal.stats.overflow) + " cells could not be placed");
+            legal.after = LegalChecker::check(&circuit.db, "after legalize", true);
+            legal.afterLegal = legal.after.legal();
+            if (!legal.afterLegal)
+                throw std::runtime_error("Placement is still illegal after legalization; result was not exported");
+            // 合法化会改写可动单元坐标，用最终布局重新做一次主线校验与统计。
+            report = initial_place::inspectPlacement(circuit.db, circuit.region, before);
+            if (report.outOfBounds || report.fixedChanged || report.invalidModules)
+                throw std::runtime_error("Post-legalization placement validation failed; result was not exported");
+        }
+
         placer.writePl(outputFileName(options.output));
         checkDistinctOutputs(options);
+        if (!options.plot.empty()) {
+            const std::string title = options.benchmark
+                + (options.legalize ? " | legalized" : " | placement");
+            if (!PlacementVisualizer::plotImage(&circuit.db, outputFileName(options.plot),
+                                                1600, title))
+                throw std::runtime_error("Failed to save placement image");
+        }
+        if (!options.gds.empty()) {
+            if (!PlacementVisualizer::writeGDS(&circuit.db, outputFileName(options.gds)))
+                throw std::runtime_error("Failed to save GDSII");
+        }
         if (!options.groups.empty()) {
             writeGroups(options.groups, circuit.db, groupIds);
             checkDistinctOutputs(options);
         }
         writeReport(options, circuit, report, milliseconds, quadraticSolves,
-                    hasGlobalStats ? &globalStats : nullptr);
-        std::cout << "SUCCESS: method=" << options.method << " seed=" << options.seed << " modules=" << report.totalModules << " movable=" << report.movableModules << " fixed=" << report.fixedModules << " HPWL=" << std::setprecision(15) << report.hpwl << " placement_ms=" << milliseconds << '\n' << "Placement: " << options.output.u8string() << '\n' << "Report: " << options.report.u8string() << '\n';
+                    hasGlobalStats ? &globalStats : nullptr,
+                    parserMessages.str(),
+                    legal.enabled ? &legal : nullptr);
+        std::cout << "SUCCESS: method=" << options.method << " seed=" << options.seed
+                  << " modules=" << report.totalModules << " movable=" << report.movableModules
+                  << " fixed=" << report.fixedModules << " HPWL=" << std::setprecision(15) << report.hpwl
+                  << " placement_ms=" << milliseconds << '\n'
+                  << "Placement: " << options.output.u8string() << '\n'
+                  << "Report: " << options.report.u8string() << '\n';
+        if (legal.enabled)
+            std::cout << "Legalize: " << legal.stats.legalized << " placed, "
+                      << legal.stats.overflow << " overflow, "
+                      << (legal.afterLegal ? "LEGAL" : "ILLEGAL") << '\n';
         if (hasGlobalStats)
             std::cout << "Iteration log: " << globalIterationLogPath(options).u8string() << '\n';
         return 0;

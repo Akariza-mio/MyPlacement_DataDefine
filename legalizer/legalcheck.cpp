@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 using namespace std;
@@ -45,12 +46,9 @@ static double overlapLen(const vector<Ivl> &obs, double cx0, double cx1)
 LegalReport LegalChecker::check(PlaceData *db, const string &tag, bool verbose)
 {
     LegalReport R;
+    if (!db || db->SiteRows.empty())
+        throw std::invalid_argument("[LegalChecker] 无 SiteRows，无法进行合法化检查");
     R.checked = db->Nodes.size();
-    if (db->SiteRows.empty())
-    {
-        cerr << "[LegalChecker] 无 SiteRows" << endl;
-        return R;
-    }
 
     //---- 行索引: 底边 y -> 行 ----
     map<double, const SiteRow *> rowMap;
@@ -116,29 +114,39 @@ LegalReport LegalChecker::check(PlaceData *db, const string &tag, bool verbose)
         vector<Module *> &v = kv.second;
         sort(v.begin(), v.end(),
              [](const Module *a, const Module *b) { return a->ll.x < b->ll.x; });
-        double sumW = 0, unionLen = 0, segStart = 0, segEnd = 0;
-        bool open = false;
         double maxEnd = -1e30; //已扫过单元的最右边界
         for (Module *m : v)
         {
-            double x0 = m->ll.x, x1 = (double)m->ll.x + m->width;
+            const double x0 = m->ll.x, x1 = (double)m->ll.x + m->width;
             if (x0 < maxEnd - EPS)
                 R.mmOverlapCells++; //起点落在前人右边界的左侧 -> 参与重叠
             maxEnd = max(maxEnd, x1);
-            sumW += m->width;
-            //区间并集长度（v 已按 x0 有序）
-            if (!open || x0 > segEnd + EPS)
-            {
-                if (open) unionLen += segEnd - segStart;
-                segStart = x0;
-                segEnd = x1;
-                open = true;
-            }
-            else
-                segEnd = max(segEnd, x1);
         }
-        if (open) unionLen += segEnd - segStart;
-        R.mmOverlapArea += (sumW - unionLen) * v[0]->height;
+        // 重叠面积按单元高度分组分别统计，不能用 v[0]->height 代表整行。
+        map<double, vector<Module *>> byHeight;
+        for (Module *m : v) byHeight[(double)m->height].push_back(m);
+        for (const auto &hg : byHeight)
+        {
+            double sumW = 0, unionLen = 0, segStart = 0, segEnd = 0;
+            bool open = false;
+            // hg.second 是 v 的子序列，仍保持 x0 升序
+            for (Module *m : hg.second)
+            {
+                const double x0 = m->ll.x, x1 = (double)m->ll.x + m->width;
+                sumW += m->width;
+                if (!open || x0 > segEnd + EPS)
+                {
+                    if (open) unionLen += segEnd - segStart;
+                    segStart = x0;
+                    segEnd = x1;
+                    open = true;
+                }
+                else
+                    segEnd = max(segEnd, x1);
+            }
+            if (open) unionLen += segEnd - segStart;
+            R.mmOverlapArea += (sumW - unionLen) * hg.first;
+        }
     }
 
     //---- 约束 4b: 可动-固定 ----
