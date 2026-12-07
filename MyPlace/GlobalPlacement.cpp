@@ -1074,7 +1074,7 @@ double GlobalPlacement::ComputeTauOverflow(PlaceData* /*db*/)
 // ============================================================================
 
 GlobalPlacementStats GlobalPlacement::run(PlaceData* db, const std::string& iterationLogPath,
-                                          unsigned int seed)
+                                          unsigned int seed, bool allowScatterInit)
 {
     if (!db)
         throw std::invalid_argument("GlobalPlacement requires a non-null database");
@@ -1110,7 +1110,7 @@ GlobalPlacementStats GlobalPlacement::run(PlaceData* db, const std::string& iter
 
     // 先在投影前判断退化位置。当前 ISPD05 一类算例经常把全部可移动单元
     // 写在 (0,0)，仅靠 tau 无法稳定识别这种输入。
-    if (NeedsScatterInit(db))
+    if (allowScatterInit && NeedsScatterInit(db))
     {
         std::printf("检测到大量单元越界或坐标过度集中，先在Core中心附近散布作为全局布局起点\n");
         ScatterInit(db);

@@ -1,89 +1,101 @@
-# 一些开发时的注意事项
+# 芯片自动布局工具
 
-## 无论你使用AI还是手写，请务必注意下面这些事
+## 项目结构
 
-1.在你新创建的每个.h文件（头文件）的第一行，一定写上#pragma once：
+以算例adaptec1为例，该目录展示一次成功的布局流程执行后，目录应该是什么样子：
 
-```
-#pragma once
-..你的代码
-```
-
-这句话保证这个头文件只会被编译一次，大大提高效率，在原来的模板代码中也有“保证编译一次”的检查，形如：
-
-```C++
-#ifndef <头文件名>
-#define <头文件名>
-...
-#endif
-```
-
-但是这样的方法效率很低，且会有可能发生重定义问题。
-
-2.h文件和cpp文件的一致性
-
-h文件一般是声明类，结构体，以及一些通用声明，在**同名**cpp文件中定义（这里的同名不是必然要求，只是看上去更好阅读和维护）。这样做的目的是避免重定义风险，加快编译速率和可读性。
-
-- 声明：只写出某个函数的签名
-
-```C++
-//在某个.h文件的类中
-class test{
-    void readBookShelf(const string& dir,const string& benchmarkname);
-}
-```
-
-- 定义：实现这个函数
-
-```C++
-#include "头文件名.h" //如果你要实现某个类的成员函数，请在cpp文件中第一行引用这个类所在的头文件
-//在同名的.cpp文件里
-void test::readBookShelf(const string& dir,const string& benchmarkname){
-	//具体实现
-}
+```text
+MyPlacer/
+├── CMakeLists.txt                    # 定义编译目标、源文件和依赖
+├── myplace_main.cpp                  # 解析命令行、调度布局流程、保存结果报告
+├── run.sh                           # 在 Linux 上一键构建并运行完整流程
+├── .gitignore                       # 忽略本地算例、构建文件、运行结果和缓存
+├── README.md                        # 项目结构、环境配置和使用说明
+├── Common/                          # 坐标、单元、引脚、网络和布局行的公共定义
+├── PlaceData/                       # 解析 Bookshelf 输入，建立布局数据库
+├── MyPlace/                         # 输入预检、初始布局、全局布局和结果统计
+├── legalizer/                       # 布局合法化及行、站点、边界和重叠检查
+├── Plot/                            # 使用 CImg 绘制 BMP，并导出 GDSII
+├── docs/                            # 算法开发说明和对比实验记录
+├── build/                           # CMake 生成的构建文件和可执行程序
+├── test_data/                       # 本地准备的原始输入算例
+│   └── adaptec1/                    # adaptec1 的 Bookshelf 输入文件
+└── res/                             # 运行时生成的文件
+    └── adaptec1/
+        └── run-1/                   # 这是本算例的第一次布局结果
+            ├── placement/
+            │   ├── initial.pl       # 初始布局后、全局布局前的单元坐标
+            │   └── final.pl         # 合法化后的最终单元坐标
+            ├── reports/
+            │   ├── final.json       # HPWL、布局耗时、密度和合法性复查结果
+            │   └── cluster-groups.csv # 单元所属的聚类编号，仅聚类初始化生成
+            ├── logs/
+            │   ├── build.log        # CMake 配置和编译日志
+            │   ├── run.log          # 完整运行过程和合法化前后检查明细
+            │   └── global-iterations.csv # 每轮的 HPWL、密度溢出率和密度权重
+            ├── images/
+            │   ├── before-legalize.bmp # 合法化前被检查器标记为与固定对象重叠的单元
+            │   └── final.bmp        # 合法化后的布局概览
+            └── gds/
+                └── final.gds        # 可用 KLayout 交互查看的最终 GDSII 版图
 ```
 
-3.非常建议不要在.h文件中使用
+- 请自行把需要测试的算例放在test_data文件夹里面。
 
-```C++
-using namespace std;
+`build/` 和 `res/` 由程序运行时创建。
+
+## 环境配置
+
+- 当前项目中有一键构建运行脚本run.sh。
+
+一键脚本需要 Linux、Bash、支持 C++17 的编译器、CMake 3.16 或更新版本，以及 Eigen 3.4。
+
+先安装eigen：
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake libeigen3-dev
 ```
 
-具体原因可以网上搜索，但是由于原来的代码模板已经用了，这里就随意了，出问题了再说吧，但是如果要进行C++开发，这个习惯是非常错误的。
+KLayout 可选择安装，用于打开导出的 GDSII 文件（final.gds）。
 
-4.关于测试
+在项目根目录准备 `test_data/adaptec1/`，放入以下六个 Bookshelf 输入文件。
 
-大家可以随意进行测试，只是测试文件建议统一放在test_data，然后==测试脚本和临时生成结果不要pull request提交到仓库里==
+| 输入文件 | 用途 |
+| --- | --- |
+| `adaptec1.aux` | 列出算例使用的输入文件 |
+| `adaptec1.nodes` | 单元名称、尺寸和固定终端分类 |
+| `adaptec1.nets` | 网络连接和引脚位置偏移 |
+| `adaptec1.pl` | 原始位置、朝向和固定标记 |
+| `adaptec1.scl` | 布局行位置、行高和站点参数 |
+| `adaptec1.wts` | 网络或单元的权重记录，可只有文件头 |
 
-5.关于cmake
+脚本会寻找与算例目录同名的 `.aux`。如果没有同名文件，目录里须有且仅有一个 `.aux`。主程序要求 `.nodes`、`.nets`、`.pl` 和 `.scl` 与 `.aux` 的文件名前缀一致。
 
-由于我们会使用cmake构建这个项目，因此如果你在测试时新建了build这个文件夹，请把它删掉，或者直接使用.gitignore强制忽略它（使用方法可自行搜索），==不要上传到仓库==
+## 构建与运行
 
-6.拉取仓库
+在项目根目录执行下列命令之一。脚本会增量构建 Release 版，运行完整流程，并在终端打印本次结果目录。
 
-在每次pull request之前请务必拉取仓库，看看自己写的代码会不会跟别人在此处发生冲突。
-
-成功拉取的方法（以下2种均可）：
-
-- 在github网页端，进入你fork的仓库的你的分支，在分支处可以找到一个sync fork按钮，点击后你的仓库就会和主仓库同步更新，但是这只是一次性的，每次想更新同步都得这么做。
-- 如果想一劳永逸，则需要使用命令行，在你克隆到本地的项目中使用命令行，输入
-
-```C++
-git remote add upstream https://github.com/原作者用户名/原仓库名.git
+```bash
+./run.sh adaptec1            # 默认使用聚类初始化
+./run.sh adaptec1 random     # 使用均匀随机初始化
+./run.sh adaptec1 quadratic  # 使用二次解析初始化
 ```
 
-这样以后，原仓库会成为上游，就不需要每次都打开网页sync fork了，直接输入以下命令即可拉取原仓库最新更新：
+同一算例的结果依次写入 `res/adaptec1/run-1/`、`run-2/`、`run-3/`。编号取该算例现有的最大运行编号加一。
 
+也可以手动构建，并单独调用程序。例如，以下命令只运行聚类初始化，结果默认写入 `res/adaptec1/cluster/`。
+
+```bash
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release --parallel 2
+./build/release/myplace --input-dir test_data/adaptec1 --benchmark adaptec1 --method cluster
 ```
-git pull upstream main
-```
 
-7.如果你需要用到某些变量、函数，或者觉得前人“没有设计xx导致我现在不能实现yy”，这些本该由前面负责某个部分的人去定义，他却没有定义，你可以选择：
+将 `--method` 换成 `random` 或 `quadratic` 可单独测试另一种初始化；使用 `--method global` 可直接从原始 `.pl` 开始全局布局。用 `./build/release/myplace --help` 查看完整参数。
 
-- 直接修改那个人负责部分的代码并在群里通知那个人，之后在得到同意后提交pr
-- 直接让那个人增加你需要的功能
+## 查看与分析结果
 
-这种情况很正常——大家的设计理念不可能完全相同。
+打开脚本打印的目录，先检查 `reports/final.json` 中的 `legalize.after_legal` 是否为 `true`，`legalize.overflow`、`out_of_bounds`、`fixed_changed` 是否均为 `0`。随后对照 `global_initial_hpwl`、`global_final_hpwl` 和 `hpwl`，分别比较全局布局开始时、全局布局结束时及合法化后的线长估计。密度溢出率和线长的逐轮变化可在 `logs/global-iterations.csv` 中查看，遇到错误可以查看 `logs/build.log` 或 `logs/run.log`。
 
-如果你不理解某个你要用到的部分的具体逻辑和定义，请直接问该部分负责人 ——总结：积极做必要的沟通。
-
+直接打开 `images/final.bmp` 可以看布局概览。在有图形界面的系统上运行 KLayout，打开 `gds/final.gds` 可以看到最终的布局结果。

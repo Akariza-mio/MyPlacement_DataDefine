@@ -59,7 +59,7 @@ public:
     // 对 db 中已解析好的布局数据做全局布局，结果直接写回 Module::center。
     // 固定单元（terminal 或 .pl 中标记 /FIXED 的单元）不会被移动。
     GlobalPlacementStats run(PlaceData* db, const std::string& iterationLogPath,
-                             unsigned int seed = 42);
+                             unsigned int seed = 42, bool allowScatterInit = true);
 
 private:
     // ------------------------------------------------------------------

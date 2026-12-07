@@ -33,12 +33,19 @@
 
 # CMake build directory
 build/
+build-*/
+cmake-build-*/
 CMakeCache.txt
 CMakeFiles/
-Makefile
+/Makefile
+build.ninja
+.ninja_deps
+.ninja_log
 cmake_install.cmake
 install_manifest.txt
 compile_commands.json
+/myplace
+/CMakeUserPresets.json
 
 # IDE and Editor files
 .vs/
@@ -50,12 +57,19 @@ compile_commands.json
 *.suo
 *.code-workspace
 
-# Git
-.git/
+# Local tools and caches
+/.agents/
+/.codex/
+/.aws/
+__pycache__/
+*.pyc
+.pytest_cache/
 
-# User Data & Test Files
-test_data/
-benchmarks/
-data/
+# Local benchmarks and generated placement results
+/test_data/
+/benchmarks/
+/data/
+/res/
+/placement.gds
+/placement_iter.log
 *.log
-res/
