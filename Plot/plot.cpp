@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -14,7 +16,7 @@ using namespace cimg_library;
 using namespace std;
 
 //==================== 1. 布局结果分析 ====================
-void PlacementReport::analyze(PlaceData *db, const string &title)
+void PlacementVisualizer::analyze(PlaceData *db, const string &title)
 {
     //---- 面积统计 ----
     double movableArea = 0, fixedArea = 0;
@@ -37,7 +39,7 @@ void PlacementReport::analyze(PlaceData *db, const string &title)
     for (const SiteRow &r : db->SiteRows)
         rowArea += ((double)r.end.x - r.start.x) * r.height;
 
-    //---- HPWL（半周长线长模型）: pin 绝对坐标 = ll + offset（仅朝向 N 成立）----
+    //---- HPWL（半周长线长模型）: pin 绝对坐标 = center + offset（与主线一致，仅朝向 N 成立）----
     double hpwl = 0;
     size_t deg1 = 0;
     for (Net *n : db->Nets)
@@ -46,8 +48,9 @@ void PlacementReport::analyze(PlaceData *db, const string &title)
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
         for (Pin *p : n->netPins)
         {
-            double px = p->module->ll.x + p->offset.x;
-            double py = p->module->ll.y + p->offset.y;
+            // 与主线 placement_report / GlobalPlacement 统一：pin 绝对坐标 = 中心 + 偏移。
+            double px = p->module->center.x + p->offset.x;
+            double py = p->module->center.y + p->offset.y;
             x0 = min(x0, px); y0 = min(y0, py);
             x1 = max(x1, px); y1 = max(y1, py);
         }
@@ -93,7 +96,7 @@ void PlacementReport::analyze(PlaceData *db, const string &title)
 //==================== 2. 演示用初始散布（legalizer 最小雏形）====================
 //策略：按宽度降序排序后逐行贪心装填（first-fit 的退化形式）
 //注意：这是为可视化生成测试输入的临时实现，正式合法化算法应考虑位移最小化
-void PlacementReport::demoSpreadPlacement(PlaceData *db)
+void PlacementVisualizer::demoSpreadPlacement(PlaceData *db)
 {
     if (db->SiteRows.empty())
     {
@@ -135,27 +138,24 @@ void PlacementReport::demoSpreadPlacement(PlaceData *db)
         if (fits)
         {
             const SiteRow &r = db->SiteRows[ri];
-            m->ll.x = cursor;
-            m->ll.y = r.start.y;
+            m->setLL(cursor, r.start.y);
             cursor += m->width;
             placed++;
         }
         else
         {
-            m->ll.x = minX + (double)(overCol % 50) * 250.0;
-            m->ll.y = maxY + 100.0 + (double)(overRow) * rowH;
+            m->setLL(minX + (double)(overCol % 50) * 250.0,
+                     maxY + 100.0 + (double)(overRow) * rowH);
             if (++overCol % 50 == 0) overRow++;
             overflow++;
         }
-        m->center.x = m->ll.x + m->width / 2.0f;
-        m->center.y = m->ll.y + m->height / 2.0f;
     }
     printf("[demoSpreadPlacement] 按行贪心装填完成: 装入 %zu, 溢出 %zu\n", placed, overflow);
 }
 
 //==================== 2b. GP 代理输入 + HPWL 辅助 ====================
 //全局布局由他人模块产出; 开发合法化器时用均匀随机散布模拟其输出
-void PlacementReport::simulateGlobalPlacement(PlaceData *db, unsigned seed)
+void PlacementVisualizer::simulateGlobalPlacement(PlaceData *db, unsigned seed)
 {
     if (db->SiteRows.empty()) return;
     double cx0 = 1e30, cy0 = 1e30, cx1 = -1e30, cy1 = -1e30;
@@ -174,15 +174,13 @@ void PlacementReport::simulateGlobalPlacement(PlaceData *db, unsigned seed)
     };
     for (Module *m : db->Nodes)
     {
-        m->ll.x = (float)(cx0 + rnd() * (cx1 - cx0 - m->width));
-        m->ll.y = (float)(cy0 + rnd() * (cy1 - cy0 - m->height));
-        m->center.x = m->ll.x + m->width / 2.0f;
-        m->center.y = m->ll.y + m->height / 2.0f;
+        m->setLL(cx0 + rnd() * (cx1 - cx0 - m->width),
+                 cy0 + rnd() * (cy1 - cy0 - m->height));
     }
     printf("[simulateGlobalPlacement] 均匀随机散布完成 (seed=%u)\n", seed);
 }
 
-double PlacementReport::hpwl(PlaceData *db)
+double PlacementVisualizer::hpwl(PlaceData *db)
 {
     double hp = 0;
     for (Net *n : db->Nets)
@@ -191,8 +189,9 @@ double PlacementReport::hpwl(PlaceData *db)
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
         for (Pin *p : n->netPins)
         {
-            double px = p->module->ll.x + p->offset.x;
-            double py = p->module->ll.y + p->offset.y;
+            // 与主线 placement_report / GlobalPlacement 统一：pin 绝对坐标 = 中心 + 偏移。
+            double px = p->module->center.x + p->offset.x;
+            double py = p->module->center.y + p->offset.y;
             x0 = min(x0, px); y0 = min(y0, py);
             x1 = max(x1, px); y1 = max(y1, py);
         }
@@ -202,7 +201,8 @@ double PlacementReport::hpwl(PlaceData *db)
 }
 
 //==================== 3. CImg 位图输出 ====================
-bool PlacementReport::plotImage(PlaceData *db, const string &bmpPath, int imgSize)
+bool PlacementVisualizer::plotImage(PlaceData *db, const string &bmpPath, int imgSize,
+                                    const string &title)
 {
     //---- 包围盒：全部单元 + 核心区 ----
     double bx0 = 1e30, by0 = 1e30, bx1 = -1e30, by1 = -1e30;
@@ -262,9 +262,11 @@ bool PlacementReport::plotImage(PlaceData *db, const string &bmpPath, int imgSiz
     }
 
     //---- 标题与图例 ----
+    // 标题由调用方给出（通常是 benchmark 名 + 阶段名），不再硬编码 adaptec1。
     char buf[256];
-    snprintf(buf, sizeof(buf), "adaptec1 | movable %zu | fixed %zu | legalized (Tetris)",
-             db->Nodes.size(), db->Terminals.size());
+    const string caption = title.empty() ? string("placement") : title;
+    snprintf(buf, sizeof(buf), "%s | movable %zu | fixed %zu",
+             caption.c_str(), db->Nodes.size(), db->Terminals.size());
     img.draw_text(12, 10, buf, black, white, 1.0f, 13);
     int ly = imgSize - 26;
     img.draw_rectangle(12, ly, 26, ly + 14, fixC);
@@ -288,7 +290,7 @@ bool PlacementReport::plotImage(PlaceData *db, const string &bmpPath, int imgSiz
 }
 
 //==================== 3b. 违规视图（合法化检查结果可视化）====================
-bool PlacementReport::plotViolations(PlaceData *db, const vector<Module *> &violators,
+bool PlacementVisualizer::plotViolations(PlaceData *db, const vector<Module *> &violators,
                                      const string &bmpPath, int imgSize)
 {
     if (db->SiteRows.empty()) return false;
@@ -409,6 +411,15 @@ inline void putReal8(ostream &f, double v)
         while (v >= 1.0) { v /= 16.0; e++; }
         while (v < 1.0 / 16.0) { v *= 16.0; e--; }
         unsigned long long mant = (unsigned long long)llround(v * 72057594037927936.0); //16^14 = 2^56，7字节尾数满量程（0.xxxxxxxxxxxxxx 共14个十六进制小数位）
+        // v 归一化后可能极接近 1，llround 会向上取到 16^14，超出 7 字节尾数容量；
+        // 此时必须向指数进一位并把尾数右移 4 位（十六进制一位），否则会编码出 0。
+        if (mant >= (1ULL << 56))
+        {
+            mant >>= 4;
+            ++e;
+        }
+        // 极端量级下钳位指数，避免 (e+64) 的位截断造成静默回绕。
+        if (e < -64 || e > 63) e = (e < 0) ? -64 : 63;
         b[0] = (unsigned char)((neg ? 0x80 : 0x00) | ((e + 64) & 0x7F));
         for (int i = 7; i >= 1; i--)
         {
@@ -423,7 +434,17 @@ inline void putTimestamps(ostream &f, unsigned rt) //BGNLIB/BGNSTR: 12 个 u16 �
     putU16be(f, 28);
     f.put((char)rt);
     f.put((char)0x02);
-    const unsigned ts[6] = {2026, 11, 9, 14, 40, 0};
+    // 使用运行时的真实时间，避免每次生成的文件都带同一个硬编码时间戳。
+    const std::time_t now = std::time(nullptr);
+    const std::tm *local = std::localtime(&now);
+    const unsigned ts[6] = {
+        local ? (unsigned)(local->tm_year + 1900) : 2026u,
+        local ? (unsigned)(local->tm_mon + 1)     : 1u,
+        local ? (unsigned)(local->tm_mday)        : 1u,
+        local ? (unsigned)(local->tm_hour)        : 0u,
+        local ? (unsigned)(local->tm_min)         : 0u,
+        local ? (unsigned)(local->tm_sec)         : 0u
+    };
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < 6; i++)
             putU16be(f, ts[i]);
@@ -446,7 +467,7 @@ inline void putRect(ostream &f, int layer, long long x0, long long y0, long long
 inline long long nm(double v) { return llround(v * 1000.0); } //um -> nm(DBU)
 } // namespace
 
-bool PlacementReport::writeGDS(PlaceData *db, const string &gdsPath)
+bool PlacementVisualizer::writeGDS(PlaceData *db, const string &gdsPath)
 {
     ofstream f(gdsPath, ios::binary);
     if (!f.is_open())
@@ -491,6 +512,11 @@ bool PlacementReport::writeGDS(PlaceData *db, const string &gdsPath)
 
     const double mb = (double)((long long)f.tellp()) / 1048576.0;
     f.close();
+    if (!f)
+    {
+        cerr << "[writeGDS] 写入或关闭文件失败: " << gdsPath << endl;
+        return false;
+    }
     printf("[writeGDS] GDSII 已输出: %s (%.1f MB, 图层 L1=core L2=rows L10=fixed L11=movable)\n",
            gdsPath.c_str(), mb);
     return true;
