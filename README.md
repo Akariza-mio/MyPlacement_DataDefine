@@ -6,8 +6,8 @@
 
 ```text
 MyPlacer/
-├── CMakeLists.txt                    # 定义编译目标、源文件和依赖
-├── myplace_main.cpp                  # 解析命令行、调度布局流程、保存结果报告
+├── CMakeLists.txt                   # 定义编译目标、源文件和依赖
+├── myplace_main.cpp                 # 解析命令行、调度布局流程、保存结果报告
 ├── run.sh                           # 在 Linux 上一键构建并运行完整流程
 ├── .gitignore                       # 忽略本地算例、构建文件、运行结果和缓存
 ├── README.md                        # 项目结构、环境配置和使用说明
@@ -17,6 +17,7 @@ MyPlacer/
 ├── legalizer/                       # 布局合法化及行、站点、边界和重叠检查
 ├── Plot/                            # 使用 CImg 绘制 BMP，并导出 GDSII
 ├── docs/                            # 算法开发说明和对比实验记录
+├── web/                             # GUI布局控制台
 ├── build/                           # CMake 生成的构建文件和可执行程序
 ├── test_data/                       # 本地准备的原始输入算例
 │   └── adaptec1/                    # adaptec1 的 Bookshelf 输入文件
@@ -72,7 +73,23 @@ KLayout 可选择安装，用于打开导出的 GDSII 文件（final.gds）。
 
 脚本会寻找与算例目录同名的 `.aux`。如果没有同名文件，目录里须有且仅有一个 `.aux`。主程序要求 `.nodes`、`.nets`、`.pl` 和 `.scl` 与 `.aux` 的文件名前缀一致。
 
+- 前端页面启动
+
+在该项目目录下执行以下命令：
+
+```bash
+python3 web/server.py
+```
+
+然后在浏览器中打开：http://localhost:8765
+
+若该端口被占用，可以手动传入"--port <端口号>" 
+
+关闭使Ctrl + C停止运行即可。
+
 ## 构建与运行
+
+- 以下为命令行的运行方法：
 
 在项目根目录执行下列命令之一。脚本会增量构建 Release 版，运行完整流程，并在终端打印本次结果目录。
 
@@ -93,6 +110,10 @@ cmake --build build/release --parallel 2
 ```
 
 将 `--method` 换成 `random` 或 `quadratic` 可单独测试另一种初始化；使用 `--method global` 可直接从原始 `.pl` 开始全局布局。用 `./build/release/myplace --help` 查看完整参数。
+
+- 前端页面运行方法：
+
+在左侧的“布局流程”中输入算例的名字（这个算例需要按上面的格式已经被放置到test_data中）,再选择初始化方法，然后点击“开始布局流程”即可。
 
 ## 查看与分析结果
 

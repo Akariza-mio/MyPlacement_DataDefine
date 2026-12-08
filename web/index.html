@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MyPlacer · 芯片布局</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead"><div class="brand"><span class="chip" aria-hidden="true">▦</span> MyPlacer</div><span>自动布局工具</span></header>
+  <main>
+    <aside class="panel controls">
+      <h1>布局流程</h1>
+      <form id="launch">
+        <label for="case">Bookshelf 算例</label>
+        <input id="case" name="case" list="cases" placeholder="adaptec1" autocomplete="off" required>
+        <datalist id="cases"></datalist>
+        <label for="method">初始化方法</label>
+        <div class="select-wrap"><select id="method" name="method">
+          <option value="cluster">聚类初始化</option>
+          <option value="random">均匀随机初始化</option>
+          <option value="quadratic">二次解析初始化</option>
+        </select></div>
+        <button id="start" class="primary">开始布局流程</button>
+      </form>
+      <p id="feedback" role="status"></p>
+      <section class="progress">
+        <h2>执行进度 <span id="clock">—</span></h2>
+        <ol id="stages">
+          <li>构建 Release</li><li>读取算例</li><li>初始布局</li><li>全局布局</li>
+          <li>合法化与复查</li><li>导出文件</li>
+        </ol>
+        <p id="detail" aria-live="polite"></p>
+        <a id="error-log" hidden>查看错误日志</a>
+      </section>
+    </aside>
+    <section class="workspace" aria-label="布局结果">
+      <header class="results-heading">
+        <div><h2>布局结果</h2><p id="result-label"></p></div>
+        <div class="select-wrap"><select id="history" aria-label="查看历史结果">
+          <option value="">暂无历史结果</option>
+        </select></div>
+      </header>
+      <div id="metrics" class="metrics">
+        <div><span>最终 HPWL</span><strong id="hpwl">—</strong></div>
+        <div><span>全局迭代</span><strong id="iterations">—</strong></div>
+        <div><span>总用时</span><strong id="elapsed">—</strong></div>
+        <div><span>合法性</span><strong id="legal">—</strong></div>
+      </div>
+      <div class="panel view">
+        <div class="tabs" role="group" aria-label="结果视图">
+          <button type="button" data-view="gds" aria-pressed="true">GDS 版图</button>
+          <button type="button" data-view="before" aria-pressed="false">合法化前</button>
+          <button type="button" data-view="final" aria-pressed="false">最终 BMP</button>
+        </div>
+        <div class="viewport">
+          <div id="placeholder"><span aria-hidden="true">▦</span><p>选择历史结果，或开始一次布局</p></div>
+          <canvas id="layout" hidden aria-label="可拖动、缩放的 GDS 版图"></canvas>
+          <img id="bitmap" hidden alt="">
+        </div>
+        <div id="gds-tools" class="tools" hidden>
+          <button type="button" id="fit">全图</button>
+          <div id="layers"></div>
+        </div>
+      </div>
+      <div id="downloads" class="downloads" hidden>
+        <a data-file="gds" download>下载 GDS</a><a data-file="pl" download>下载坐标</a>
+        <a data-file="report">JSON 报告</a><a data-file="iterations" download>迭代 CSV</a><a data-file="log">运行日志</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
